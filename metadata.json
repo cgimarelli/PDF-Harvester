@@ -1,0 +1,6 @@
+{
+  "name": "OpenPDF Harvester - Open Source PDF Scraper & Download Queue",
+  "description": "Search, scrape, and queue free open-source and open-access PDFs from academic repositories, public domain archives, and web endpoints with batch downloading.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
