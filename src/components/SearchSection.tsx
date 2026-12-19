@@ -26,20 +26,9 @@ interface SearchSectionProps {
   isAiLoading: boolean;
 }
 
-const POPULAR_TOPICS = [
-  { label: '🌿 Medicinal Plants & Herbs', query: 'Medicinal Plants Guide' },
-  { label: '🧶 Crochet Patterns', query: 'Crochet Patterns Free' },
-  { label: '🩺 Clinical Medicine', query: 'Clinical Medicine Handbook' },
-  { label: '🪵 Woodworking Plans', query: 'Woodworking Plans' },
-  { label: '🌱 Organic Gardening', query: 'Organic Gardening Guide' },
-  { label: '🎸 Guitar Chords & Theory', query: 'Guitar Music Theory' },
-  { label: '📖 World History', query: 'World History' },
-  { label: '🍳 Baking & Cookbooks', query: 'Cookbook Recipes' },
-];
-
 const SCOPE_OPTIONS: Array<{ id: SearchScope; label: string; icon: any; desc: string }> = [
   { id: 'all', label: 'All Sites (Open Web & Archives)', icon: Globe, desc: 'Search books, manuals, magazines, and websites' },
-  { id: 'academic', label: 'Educational (.edu, .ac.uk)', icon: GraduationCap, desc: 'University and institutional sites' },
+  { id: 'academic', label: 'Educational & Academic Papers', icon: GraduationCap, desc: 'arXiv, Zenodo, DOAJ, ERIC, NASA NTRS, OSTI.gov & .edu/.ac.uk repositories' },
   { id: 'gov', label: 'Government & Agencies (.gov, .org)', icon: Building2, desc: 'Official reports, guides, and manuals' },
   { id: 'custom', label: 'Specific Domain', icon: Target, desc: 'Limit search to a single website' },
 ];
@@ -183,6 +172,21 @@ export const SearchSection: React.FC<SearchSectionProps> = ({
             })}
           </div>
 
+          {searchState.scope === 'academic' && (
+            <div className="flex flex-wrap items-center gap-1.5 px-3 py-2 rounded-xl bg-emerald-500/5 border border-emerald-500/20 text-[11px] text-zinc-300">
+              <GraduationCap className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+              <span className="text-emerald-300 font-medium mr-1">Searching academic repositories:</span>
+              {['arXiv', 'Zenodo', 'DOAJ', 'ERIC', 'NASA NTRS', 'OSTI.gov', '.edu / .ac.uk'].map(repo => (
+                <span
+                  key={repo}
+                  className="px-1.5 py-0.5 rounded bg-zinc-900/90 border border-zinc-800 text-zinc-300"
+                >
+                  {repo}
+                </span>
+              ))}
+            </div>
+          )}
+
           {/* Advanced Filters Drawer (Custom Domain & arXiv opt-in) */}
           {showAdvanced && (
             <div className="p-3.5 bg-zinc-950/80 rounded-xl border border-zinc-800 space-y-3 text-xs">
@@ -208,9 +212,9 @@ export const SearchSection: React.FC<SearchSectionProps> = ({
                   className="mt-0.5 rounded border-zinc-700 bg-zinc-900 text-emerald-500 focus:ring-emerald-500/40 accent-emerald-500"
                 />
                 <div>
-                  <span className="font-semibold text-zinc-200">Include arXiv Preprints (Physics, Math & Computer Science Only)</span>
+                  <span className="font-semibold text-zinc-200">Include arXiv Preprints in General Searches</span>
                   <p className="text-[11px] text-zinc-500 mt-0.5">
-                    Leave disabled for general topics (crafts, medicine, hobbies, history) so mathematical physics papers don&apos;t appear.
+                    arXiv, Zenodo, and other research repositories are always included under <span className="text-zinc-300">Educational &amp; Academic Papers</span>. Leave disabled for general topics (crafts, medicine, hobbies) so physics/math papers don&apos;t appear.
                   </p>
                 </div>
               </label>
@@ -236,24 +240,6 @@ export const SearchSection: React.FC<SearchSectionProps> = ({
               ))}
             </div>
           )}
-
-          {/* Real-World Topic Pills */}
-          <div className="pt-1 flex items-center flex-wrap gap-1.5">
-            <span className="text-[11px] text-zinc-500 mr-1">Popular Topics:</span>
-            {POPULAR_TOPICS.map((topic, idx) => (
-              <button
-                key={idx}
-                type="button"
-                onClick={() => {
-                  setSearchState(prev => ({ ...prev, query: topic.query }));
-                  onSelectSuggestion(topic.query);
-                }}
-                className="text-xs px-2.5 py-1 rounded-lg bg-zinc-800/60 hover:bg-zinc-700/60 text-zinc-300 border border-zinc-700/50 transition cursor-pointer"
-              >
-                {topic.label}
-              </button>
-            ))}
-          </div>
         </form>
       ) : (
         /* Direct Web URL Scraper Mode */

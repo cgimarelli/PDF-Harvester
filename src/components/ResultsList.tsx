@@ -183,6 +183,101 @@ export const ResultsList: React.FC<ResultsListProps> = ({
     );
   }
 
+  const paginationBar =
+    totalPages > 1 && onPageChange ? (
+      <div className="bg-zinc-900/90 border border-zinc-800 rounded-2xl p-3 sm:p-4 flex flex-col sm:flex-row items-center justify-between gap-3 sm:gap-4 shadow-lg shadow-black/20">
+        {/* Summary Text */}
+        <div className="flex items-center space-x-2 text-xs text-zinc-400">
+          <FileText className="w-4 h-4 text-emerald-400 shrink-0" />
+          <span>
+            Showing Page <strong className="text-zinc-100">{currentPage}</strong> of{' '}
+            <strong className="text-zinc-100">{totalPages}</strong> (
+            <span className="text-emerald-400 font-medium">{pageSize} items/page</span>
+            {totalCount > 0 && ` • ~${totalCount} total documents found`})
+          </span>
+        </div>
+
+        {/* Pagination Navigation Buttons */}
+        <div className="flex items-center space-x-1.5">
+          {/* First Page */}
+          <button
+            type="button"
+            onClick={() => onPageChange(1)}
+            disabled={currentPage <= 1 || isLoading}
+            className="p-1.5 rounded-lg border border-zinc-800 bg-zinc-950/70 text-zinc-300 hover:bg-zinc-800 hover:text-white disabled:opacity-30 disabled:cursor-not-allowed transition cursor-pointer"
+            title="First Page"
+          >
+            <ChevronsLeft className="w-4 h-4" />
+          </button>
+
+          {/* Previous Page */}
+          <button
+            type="button"
+            onClick={() => onPageChange(Math.max(1, currentPage - 1))}
+            disabled={currentPage <= 1 || isLoading}
+            className="flex items-center space-x-1 px-3 py-1.5 rounded-lg border border-zinc-800 bg-zinc-950/70 text-zinc-300 hover:bg-zinc-800 hover:text-white disabled:opacity-30 disabled:cursor-not-allowed transition cursor-pointer text-xs font-medium"
+          >
+            <ChevronLeft className="w-3.5 h-3.5" />
+            <span>Previous</span>
+          </button>
+
+          {/* Page number buttons */}
+          <div className="hidden sm:flex items-center space-x-1">
+            {pageNumbers.map((p, idx) => {
+              if (p === '...') {
+                return (
+                  <span key={`dots-${idx}`} className="px-2 py-1 text-zinc-600 text-xs">
+                    ...
+                  </span>
+                );
+              }
+
+              const pageNum = Number(p);
+              const isActive = pageNum === currentPage;
+
+              return (
+                <button
+                  key={`page-${pageNum}`}
+                  type="button"
+                  onClick={() => onPageChange(pageNum)}
+                  disabled={isLoading}
+                  className={`min-w-8 h-8 rounded-lg text-xs font-semibold flex items-center justify-center transition cursor-pointer border ${
+                    isActive
+                      ? 'bg-emerald-500 text-zinc-950 border-emerald-400 shadow-sm shadow-emerald-500/20'
+                      : 'bg-zinc-950/60 text-zinc-300 border-zinc-800 hover:bg-zinc-800 hover:text-white'
+                  }`}
+                >
+                  {pageNum}
+                </button>
+              );
+            })}
+          </div>
+
+          {/* Next Page */}
+          <button
+            type="button"
+            onClick={() => onPageChange(Math.min(totalPages, currentPage + 1))}
+            disabled={currentPage >= totalPages || isLoading}
+            className="flex items-center space-x-1 px-3 py-1.5 rounded-lg border border-zinc-800 bg-zinc-950/70 text-zinc-300 hover:bg-zinc-800 hover:text-white disabled:opacity-30 disabled:cursor-not-allowed transition cursor-pointer text-xs font-medium"
+          >
+            <span>Next</span>
+            <ChevronRight className="w-3.5 h-3.5" />
+          </button>
+
+          {/* Last Page */}
+          <button
+            type="button"
+            onClick={() => onPageChange(totalPages)}
+            disabled={currentPage >= totalPages || isLoading}
+            className="p-1.5 rounded-lg border border-zinc-800 bg-zinc-950/70 text-zinc-300 hover:bg-zinc-800 hover:text-white disabled:opacity-30 disabled:cursor-not-allowed transition cursor-pointer"
+            title="Last Page"
+          >
+            <ChevronsRight className="w-4 h-4" />
+          </button>
+        </div>
+      </div>
+    ) : null;
+
   return (
     <div className="space-y-4">
       {/* Top Controls Bar */}
@@ -218,14 +313,8 @@ export const ResultsList: React.FC<ResultsListProps> = ({
           </button>
         </div>
 
-        {/* Right: Filters, Sort, View mode & Page Indicator */}
+        {/* Right: Filters, Sort, View mode */}
         <div className="flex items-center flex-wrap gap-2">
-          {totalPages > 1 && (
-            <span className="hidden sm:inline-flex items-center px-2 py-1 rounded-md bg-zinc-800/80 text-zinc-300 border border-zinc-700/50 text-[11px] font-medium">
-              Page {currentPage} of {totalPages}
-            </span>
-          )}
-
           {/* Domain Filter */}
           {availableDomains.length > 1 && (
             <div className="flex items-center space-x-1 bg-zinc-950/80 border border-zinc-800 rounded-lg px-2 py-1 text-zinc-300">
@@ -285,6 +374,9 @@ export const ResultsList: React.FC<ResultsListProps> = ({
         </div>
       </div>
 
+      {/* Top Pagination Controls */}
+      {paginationBar}
+
       {/* Results Grid / List */}
       <div
         className={
@@ -307,99 +399,7 @@ export const ResultsList: React.FC<ResultsListProps> = ({
       </div>
 
       {/* Bottom Pagination Controls */}
-      {totalPages > 1 && onPageChange && (
-        <div className="mt-8 bg-zinc-900/90 border border-zinc-800 rounded-2xl p-4 flex flex-col sm:flex-row items-center justify-between gap-4 shadow-lg shadow-black/20">
-          {/* Summary Text */}
-          <div className="flex items-center space-x-2 text-xs text-zinc-400">
-            <FileText className="w-4 h-4 text-emerald-400" />
-            <span>
-              Showing Page <strong className="text-zinc-100">{currentPage}</strong> of{' '}
-              <strong className="text-zinc-100">{totalPages}</strong> (
-              <span className="text-emerald-400 font-medium">30 items/page</span>
-              {totalCount > 0 && ` • ~${totalCount} total documents found`})
-            </span>
-          </div>
-
-          {/* Pagination Navigation Buttons */}
-          <div className="flex items-center space-x-1.5">
-            {/* First Page */}
-            <button
-              type="button"
-              onClick={() => onPageChange(1)}
-              disabled={currentPage <= 1 || isLoading}
-              className="p-1.5 rounded-lg border border-zinc-800 bg-zinc-950/70 text-zinc-300 hover:bg-zinc-800 hover:text-white disabled:opacity-30 disabled:cursor-not-allowed transition cursor-pointer"
-              title="First Page"
-            >
-              <ChevronsLeft className="w-4 h-4" />
-            </button>
-
-            {/* Previous Page */}
-            <button
-              type="button"
-              onClick={() => onPageChange(Math.max(1, currentPage - 1))}
-              disabled={currentPage <= 1 || isLoading}
-              className="flex items-center space-x-1 px-3 py-1.5 rounded-lg border border-zinc-800 bg-zinc-950/70 text-zinc-300 hover:bg-zinc-800 hover:text-white disabled:opacity-30 disabled:cursor-not-allowed transition cursor-pointer text-xs font-medium"
-            >
-              <ChevronLeft className="w-3.5 h-3.5" />
-              <span>Previous</span>
-            </button>
-
-            {/* Page number buttons */}
-            <div className="hidden sm:flex items-center space-x-1">
-              {pageNumbers.map((p, idx) => {
-                if (p === '...') {
-                  return (
-                    <span key={`dots-${idx}`} className="px-2 py-1 text-zinc-600 text-xs">
-                      ...
-                    </span>
-                  );
-                }
-
-                const pageNum = Number(p);
-                const isActive = pageNum === currentPage;
-
-                return (
-                  <button
-                    key={`page-${pageNum}`}
-                    type="button"
-                    onClick={() => onPageChange(pageNum)}
-                    disabled={isLoading}
-                    className={`min-w-8 h-8 rounded-lg text-xs font-semibold flex items-center justify-center transition cursor-pointer border ${
-                      isActive
-                        ? 'bg-emerald-500 text-zinc-950 border-emerald-400 shadow-sm shadow-emerald-500/20'
-                        : 'bg-zinc-950/60 text-zinc-300 border-zinc-800 hover:bg-zinc-800 hover:text-white'
-                    }`}
-                  >
-                    {pageNum}
-                  </button>
-                );
-              })}
-            </div>
-
-            {/* Next Page */}
-            <button
-              type="button"
-              onClick={() => onPageChange(Math.min(totalPages, currentPage + 1))}
-              disabled={currentPage >= totalPages || isLoading}
-              className="flex items-center space-x-1 px-3 py-1.5 rounded-lg border border-zinc-800 bg-zinc-950/70 text-zinc-300 hover:bg-zinc-800 hover:text-white disabled:opacity-30 disabled:cursor-not-allowed transition cursor-pointer text-xs font-medium"
-            >
-              <span>Next</span>
-              <ChevronRight className="w-3.5 h-3.5" />
-            </button>
-
-            {/* Last Page */}
-            <button
-              type="button"
-              onClick={() => onPageChange(totalPages)}
-              disabled={currentPage >= totalPages || isLoading}
-              className="p-1.5 rounded-lg border border-zinc-800 bg-zinc-950/70 text-zinc-300 hover:bg-zinc-800 hover:text-white disabled:opacity-30 disabled:cursor-not-allowed transition cursor-pointer"
-              title="Last Page"
-            >
-              <ChevronsRight className="w-4 h-4" />
-            </button>
-          </div>
-        </div>
-      )}
+      {paginationBar && <div className="pt-4">{paginationBar}</div>}
     </div>
   );
 };

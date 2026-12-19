@@ -113,11 +113,14 @@ export function isStrictPdfUrl(urlStr: string): boolean {
     const hasPdfPattern =
       lower.endsWith('.pdf') ||
       lower.includes('.pdf?') ||
+      lower.includes('.pdf/') ||
       lower.includes('/pdf/') ||
       lower.includes('format=pdf') ||
       lower.includes('download=pdf') ||
       lower.includes('pdf_download') ||
-      lower.includes('download_pdf');
+      lower.includes('download_pdf') ||
+      (host.includes('osti.gov') && lower.includes('/servlets/purl/')) ||
+      (host.includes('ntrs.nasa.gov') && lower.includes('/downloads/'));
 
     if (!hasPdfPattern) return false;
 
@@ -218,7 +221,7 @@ async function searchWebPDFs(
   try {
     let siteFilter = '';
     if (scope === 'academic') {
-      siteFilter = ' (site:edu OR site:ac.uk OR site:org)';
+      siteFilter = ' (site:edu OR site:ac.uk OR site:arxiv.org OR site:zenodo.org OR site:biorxiv.org OR site:medrxiv.org OR site:escholarship.org OR site:scholarworks.calstate.edu)';
     } else if (scope === 'gov') {
       siteFilter = ' (site:gov OR site:mil OR site:org)';
     } else if (scope === 'tech') {
@@ -433,22 +436,49 @@ async function searchInternetArchive(
   }
 }
 
-// 3. arXiv Search (ONLY invoked when user explicitly checks "Include arXiv CS/Physics Papers")
-async function searchArxiv(query: string, page: number = 1, maxResults: number = 10): Promise<ScrapedPDFItem[]> {
+// Helper: Check if metadata text contains at least one meaningful query keyword
+function matchesQueryKeywords(query: string, title: string, abstract?: string): boolean {
+  const words = query
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .split(/\s+/)
+    .filter(w => w.length > 2 && !['the', 'and', 'for', 'with', 'pdf', 'free', 'paper', 'papers', 'research', 'guide', 'handbook', 'study'].includes(w));
+  if (words.length === 0) return true;
+  const hay = `${title} ${abstract || ''}`.toLowerCase();
+  return words.some(w => hay.includes(w));
+}
+
+// Helper: Strip HTML tags and collapse whitespace
+function cleanSnippet(raw: unknown, maxLen: number = 320): string {
+  if (!raw) return '';
+  const text = Array.isArray(raw) ? raw.join(' ') : String(raw);
+  return text.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, maxLen);
+}
+
+// 3. arXiv Search (Auto-enabled for Educational/Academic scope, or opt-in via checkbox)
+async function searchArxiv(
+  query: string,
+  page: number = 1,
+  maxResults: number = 10
+): Promise<{ items: ScrapedPDFItem[]; totalFound: number }> {
   try {
-    const formattedQuery = encodeURIComponent(query.trim());
+    const cleanQuery = query.trim();
+    if (!cleanQuery) return { items: [], totalFound: 0 };
+
+    const formattedQuery = encodeURIComponent(cleanQuery);
     const startIndex = (page - 1) * maxResults;
-    const url = `http://export.arxiv.org/api/query?search_query=all:${formattedQuery}&start=${startIndex}&max_results=${maxResults}&sortBy=relevance&sortOrder=descending`;
+    const url = `https://export.arxiv.org/api/query?search_query=all:${formattedQuery}&start=${startIndex}&max_results=${maxResults}&sortBy=relevance&sortOrder=descending`;
 
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 8000);
     const res = await fetch(url, { signal: controller.signal });
     clearTimeout(timeout);
 
-    if (!res.ok) return [];
+    if (!res.ok) return { items: [], totalFound: 0 };
 
     const xmlText = await res.text();
     const $ = cheerio.load(xmlText, { xmlMode: true });
+    const totalFound = parseInt($('opensearch\\:totalResults, totalResults').first().text().trim() || '0', 10) || 0;
     const items: ScrapedPDFItem[] = [];
 
     $('entry').each((_, entry) => {
@@ -465,9 +495,9 @@ async function searchArxiv(query: string, page: number = 1, maxResults: number =
 
       const published = $entry.find('published').text().trim();
       const year = published ? published.slice(0, 4) : undefined;
-      const summary = $entry.find('summary').text().replace(/\s+/g, ' ').trim();
+      const summary = $entry.find('summary').text().replace(/\s+/g, ' ').trim().slice(0, 320);
 
-      if (!isEnglishDocument(title, summary)) return;
+      if (!title || !isEnglishDocument(title, summary)) return;
 
       items.push({
         id: `arxiv-${arxivId}`,
@@ -479,17 +509,373 @@ async function searchArxiv(query: string, page: number = 1, maxResults: number =
         sourceUrl: `https://arxiv.org/abs/${arxivId}`,
         pdfUrl: `https://arxiv.org/pdf/${arxivId}.pdf`,
         abstract: summary,
-        license: 'arXiv Academic Preprint',
-        category: 'Preprint Paper',
+        license: 'arXiv Open Access Preprint',
+        category: 'Academic Preprint',
         formattedSize: 'Direct PDF',
         isVerifiedPdf: true,
       });
     });
 
-    return items;
+    return { items, totalFound };
   } catch (err) {
     console.error('Error fetching arXiv:', err);
-    return [];
+    return { items: [], totalFound: 0 };
+  }
+}
+
+// 4. Zenodo Open Access Research Repository (publications with direct PDFs)
+async function searchZenodo(
+  query: string,
+  page: number = 1,
+  maxResults: number = 10
+): Promise<{ items: ScrapedPDFItem[]; totalFound: number }> {
+  try {
+    const cleanQuery = query.trim();
+    if (!cleanQuery) return { items: [], totalFound: 0 };
+
+    const url = `https://zenodo.org/api/records?q=${encodeURIComponent(cleanQuery)}&type=publication&access_right=open&file_type=pdf&size=${maxResults}&page=${page}&sort=bestmatch`;
+
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 9000);
+    const res = await fetch(url, {
+      signal: controller.signal,
+      headers: { Accept: 'application/json', 'User-Agent': 'OpenPDFHarvester/1.0' },
+    });
+    clearTimeout(timeout);
+
+    if (!res.ok) return { items: [], totalFound: 0 };
+
+    const data = await res.json();
+    const hits: any[] = data?.hits?.hits || [];
+    const totalFound = typeof data?.hits?.total === 'number'
+      ? data.hits.total
+      : data?.hits?.total?.value || 0;
+
+    const items: ScrapedPDFItem[] = [];
+
+    for (const rec of hits) {
+      const meta = rec?.metadata || {};
+      const title = cleanSnippet(meta.title, 260);
+      if (!title) continue;
+
+      // Filter strictly for English when language metadata is provided
+      const langRaw = meta.language;
+      if (langRaw) {
+        const langStr = String(Array.isArray(langRaw) ? langRaw.join(' ') : langRaw).toLowerCase();
+        if (langStr && !langStr.includes('eng') && langStr !== 'en') {
+          continue;
+        }
+      }
+
+      const files: any[] = Array.isArray(rec.files) ? rec.files : [];
+      const pdfFile = files.find(f => f?.key && String(f.key).toLowerCase().endsWith('.pdf'));
+      if (!pdfFile) continue;
+
+      const abstract = cleanSnippet(meta.description, 320);
+      if (!isEnglishDocument(title, abstract)) continue;
+
+      const creators: string[] = Array.isArray(meta.creators)
+        ? meta.creators.map((c: any) => c?.name).filter(Boolean).slice(0, 6)
+        : [];
+      const pubDate = meta.publication_date ? String(meta.publication_date) : '';
+      const year = pubDate ? pubDate.slice(0, 4) : undefined;
+      const pdfUrl = `https://zenodo.org/records/${rec.id}/files/${encodeURIComponent(pdfFile.key)}?download=1`;
+      const sizeBytes = typeof pdfFile.size === 'number' ? pdfFile.size : undefined;
+      const licenseId = meta.license?.id ? String(meta.license.id).toUpperCase() : 'Open Access';
+
+      items.push({
+        id: `zenodo-${rec.id}`,
+        title,
+        authors: creators.length > 0 ? creators : ['Zenodo Author'],
+        year,
+        source: 'zenodo.org',
+        domain: 'zenodo.org',
+        sourceUrl: rec.links?.self_html || `https://zenodo.org/records/${rec.id}`,
+        pdfUrl,
+        abstract: abstract || `Open access research publication hosted on Zenodo.`,
+        license: `Zenodo (${licenseId})`,
+        fileSizeBytes: sizeBytes,
+        formattedSize: sizeBytes ? formatBytes(sizeBytes) : 'Direct PDF',
+        category: 'Research Publication',
+        isVerifiedPdf: true,
+      });
+    }
+
+    return { items, totalFound };
+  } catch (err) {
+    console.error('Error fetching Zenodo:', err);
+    return { items: [], totalFound: 0 };
+  }
+}
+
+// 5. ERIC (Education Resources Information Center - Peer-Reviewed & Full-Text PDFs)
+async function searchERIC(
+  query: string,
+  page: number = 1,
+  maxResults: number = 8
+): Promise<{ items: ScrapedPDFItem[]; totalFound: number }> {
+  try {
+    const cleanQuery = query.trim();
+    if (!cleanQuery) return { items: [], totalFound: 0 };
+
+    const start = (page - 1) * maxResults;
+    const searchExpr = `${cleanQuery} AND e_fulltextauth:1 AND language:English`;
+    const url = `https://api.ies.ed.gov/eric/?search=${encodeURIComponent(searchExpr)}&format=json&rows=${maxResults}&start=${start}`;
+
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 8000);
+    const res = await fetch(url, { signal: controller.signal });
+    clearTimeout(timeout);
+
+    if (!res.ok) return { items: [], totalFound: 0 };
+
+    const data = await res.json();
+    const docs: any[] = data?.response?.docs || [];
+    const totalFound = data?.response?.numFound || 0;
+    const items: ScrapedPDFItem[] = [];
+
+    for (const doc of docs) {
+      if (!doc?.id || !doc?.title) continue;
+      const title = cleanSnippet(doc.title, 260);
+      const abstract = cleanSnippet(doc.description, 320);
+
+      if (!isEnglishDocument(title, abstract)) continue;
+
+      const authors = Array.isArray(doc.author) && doc.author.length > 0
+        ? doc.author.slice(0, 6)
+        : ['ERIC Author'];
+      const year = doc.publicationdateyear ? String(doc.publicationdateyear) : undefined;
+      const peerReviewed = doc.peerreviewed === 'T';
+
+      items.push({
+        id: `eric-${doc.id}`,
+        title,
+        authors,
+        year,
+        source: 'eric.ed.gov',
+        domain: 'files.eric.ed.gov',
+        sourceUrl: `https://eric.ed.gov/?id=${doc.id}`,
+        pdfUrl: `https://files.eric.ed.gov/fulltext/${doc.id}.pdf`,
+        abstract: abstract || 'Full-text research paper from the Education Resources Information Center.',
+        license: peerReviewed ? 'ERIC Peer-Reviewed Open PDF' : 'ERIC Full-Text Open PDF',
+        category: peerReviewed ? 'Peer-Reviewed Paper' : 'Academic Paper',
+        formattedSize: 'Direct PDF',
+        isVerifiedPdf: true,
+      });
+    }
+
+    return { items, totalFound };
+  } catch (err) {
+    console.error('Error fetching ERIC:', err);
+    return { items: [], totalFound: 0 };
+  }
+}
+
+// 6. DOAJ (Directory of Open Access Journals - direct PDF journal links)
+async function searchDOAJ(
+  query: string,
+  page: number = 1,
+  maxFetch: number = 20
+): Promise<{ items: ScrapedPDFItem[]; totalFound: number }> {
+  try {
+    const cleanQuery = query.trim();
+    if (!cleanQuery) return { items: [], totalFound: 0 };
+
+    const url = `https://doaj.org/api/search/articles/${encodeURIComponent(cleanQuery)}?pageSize=${maxFetch}&page=${page}`;
+
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 8000);
+    const res = await fetch(url, { signal: controller.signal, headers: { Accept: 'application/json' } });
+    clearTimeout(timeout);
+
+    if (!res.ok) return { items: [], totalFound: 0 };
+
+    const data = await res.json();
+    const results: any[] = data?.results || [];
+    const totalFound = data?.total || 0;
+    const items: ScrapedPDFItem[] = [];
+
+    for (const r of results) {
+      const bj = r?.bibjson;
+      if (!bj?.title) continue;
+
+      const langs: string[] = Array.isArray(bj.journal?.language) ? bj.journal.language : [];
+      if (langs.length > 0 && !langs.some(l => l.toUpperCase() === 'EN' || l.toUpperCase() === 'ENG')) {
+        continue;
+      }
+
+      const links: any[] = Array.isArray(bj.link) ? bj.link : [];
+      const pdfLink = links.find(
+        l =>
+          l?.url &&
+          (String(l.content_type || '').toLowerCase() === 'pdf' || isStrictPdfUrl(String(l.url)))
+      );
+      if (!pdfLink?.url || !isStrictPdfUrl(String(pdfLink.url))) continue;
+
+      const title = cleanSnippet(bj.title, 260);
+      const abstract = cleanSnippet(bj.abstract, 320);
+      if (!isEnglishDocument(title, abstract)) continue;
+
+      const authors = Array.isArray(bj.author)
+        ? bj.author.map((a: any) => a?.name).filter(Boolean).slice(0, 6)
+        : [];
+      const domain = extractHostname(String(pdfLink.url));
+      const journalTitle = bj.journal?.title ? String(bj.journal.title) : domain;
+
+      items.push({
+        id: `doaj-${r.id || items.length}-${page}`,
+        title,
+        authors: authors.length > 0 ? authors : [journalTitle],
+        year: bj.year ? String(bj.year) : undefined,
+        source: 'doaj.org',
+        domain,
+        sourceUrl: `https://doaj.org/article/${r.id}`,
+        pdfUrl: String(pdfLink.url),
+        abstract: abstract || `Open-access journal article published in ${journalTitle}.`,
+        license: 'DOAJ Open Access Journal Article',
+        category: 'Journal Article',
+        formattedSize: 'Direct PDF',
+        isVerifiedPdf: true,
+      });
+    }
+
+    return { items, totalFound };
+  } catch (err) {
+    console.error('Error fetching DOAJ:', err);
+    return { items: [], totalFound: 0 };
+  }
+}
+
+// 7. NASA Technical Reports Server (NTRS) - Science, Engineering & Research PDFs
+async function searchNTRS(
+  query: string,
+  page: number = 1,
+  maxResults: number = 6
+): Promise<{ items: ScrapedPDFItem[]; totalFound: number }> {
+  try {
+    const cleanQuery = query.trim();
+    if (!cleanQuery) return { items: [], totalFound: 0 };
+
+    const from = (page - 1) * maxResults;
+    const url = `https://ntrs.nasa.gov/api/citations/search?q=${encodeURIComponent(cleanQuery)}&page%5Bsize%5D=${maxResults}&page%5Bfrom%5D=${from}`;
+
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 8000);
+    const res = await fetch(url, { signal: controller.signal, headers: { Accept: 'application/json' } });
+    clearTimeout(timeout);
+
+    if (!res.ok) return { items: [], totalFound: 0 };
+
+    const data = await res.json();
+    const results: any[] = data?.results || [];
+    const totalFound = data?.stats?.total || 0;
+    const items: ScrapedPDFItem[] = [];
+
+    for (const r of results) {
+      if (!r?.id || !r?.title) continue;
+      const downloads: any[] = Array.isArray(r.downloads) ? r.downloads : [];
+      const pdfRel = downloads.find(d => d?.links?.pdf)?.links?.pdf;
+      if (!pdfRel) continue;
+
+      const title = cleanSnippet(r.title, 260);
+      const abstract = cleanSnippet(r.abstract, 320);
+      if (!matchesQueryKeywords(cleanQuery, title, abstract)) continue;
+      if (!isEnglishDocument(title, abstract)) continue;
+
+      const authors: string[] = Array.isArray(r.authorAffiliations)
+        ? r.authorAffiliations.map((a: any) => a?.meta?.author?.name).filter(Boolean).slice(0, 6)
+        : [];
+      const pdfUrl = pdfRel.startsWith('http') ? pdfRel : `https://ntrs.nasa.gov${pdfRel}`;
+      const year = r.publicationDate ? String(r.publicationDate).slice(0, 4) : (r.created ? String(r.created).slice(0, 4) : undefined);
+
+      items.push({
+        id: `ntrs-${r.id}`,
+        title,
+        authors: authors.length > 0 ? authors : ['NASA Technical Reports'],
+        year,
+        source: 'ntrs.nasa.gov',
+        domain: 'ntrs.nasa.gov',
+        sourceUrl: `https://ntrs.nasa.gov/citations/${r.id}`,
+        pdfUrl,
+        abstract: abstract || 'Open-access scientific/technical paper from the NASA Technical Reports Server.',
+        license: 'NASA Public Domain Technical Paper',
+        category: 'Technical Report / Paper',
+        formattedSize: 'Direct PDF',
+        isVerifiedPdf: true,
+      });
+    }
+
+    return { items, totalFound };
+  } catch (err) {
+    console.error('Error fetching NASA NTRS:', err);
+    return { items: [], totalFound: 0 };
+  }
+}
+
+// 8. OSTI.gov (US Dept. of Energy Scientific & Technical Research PDFs)
+async function searchOSTI(
+  query: string,
+  page: number = 1,
+  maxResults: number = 6
+): Promise<{ items: ScrapedPDFItem[]; totalFound: number }> {
+  try {
+    const cleanQuery = query.trim();
+    if (!cleanQuery) return { items: [], totalFound: 0 };
+
+    const url = `https://www.osti.gov/api/v1/records?q=${encodeURIComponent(cleanQuery)}&has_fulltext=true&rows=${maxResults}&page=${page}`;
+
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 8000);
+    const res = await fetch(url, { signal: controller.signal, headers: { Accept: 'application/json' } });
+    clearTimeout(timeout);
+
+    if (!res.ok) return { items: [], totalFound: 0 };
+
+    const docs: any[] = await res.json();
+    if (!Array.isArray(docs)) return { items: [], totalFound: 0 };
+
+    const totalHeader = res.headers.get('X-Total-Count');
+    const totalFound = totalHeader ? parseInt(totalHeader, 10) || docs.length : docs.length;
+    const items: ScrapedPDFItem[] = [];
+
+    for (const doc of docs) {
+      if (!doc?.osti_id || !doc?.title) continue;
+      if (doc.language && !String(doc.language).toLowerCase().includes('eng')) continue;
+
+      const title = cleanSnippet(doc.title, 260);
+      const abstract = cleanSnippet(doc.description, 320);
+      if (!matchesQueryKeywords(cleanQuery, title, abstract)) continue;
+      if (!isEnglishDocument(title, abstract)) continue;
+
+      const links: any[] = Array.isArray(doc.links) ? doc.links : [];
+      const fulltext = links.find(l => l?.rel === 'fulltext' && l?.href);
+      const pdfUrl = fulltext?.href || `https://www.osti.gov/servlets/purl/${doc.osti_id}`;
+      const authors = Array.isArray(doc.authors)
+        ? doc.authors.slice(0, 6).map((a: any) => String(a).replace(/\s*\[.*?\]\s*/g, '').trim()).filter(Boolean)
+        : [];
+      const year = doc.publication_date ? String(doc.publication_date).slice(0, 4) : undefined;
+
+      items.push({
+        id: `osti-${doc.osti_id}`,
+        title,
+        authors: authors.length > 0 ? authors : ['OSTI Contributor'],
+        year,
+        source: 'osti.gov',
+        domain: 'osti.gov',
+        sourceUrl: `https://www.osti.gov/biblio/${doc.osti_id}`,
+        pdfUrl,
+        abstract: abstract || 'Full-text scientific/technical research paper from OSTI.gov.',
+        license: 'OSTI Open Scientific Research',
+        category: doc.product_type ? String(doc.product_type) : 'Research Report',
+        formattedSize: 'Direct PDF',
+        isVerifiedPdf: true,
+      });
+    }
+
+    return { items, totalFound };
+  } catch (err) {
+    console.error('Error fetching OSTI:', err);
+    return { items: [], totalFound: 0 };
   }
 }
 
@@ -532,7 +918,7 @@ export async function handleSearch(req: ApiRequest, res: ApiResponse) {
     const q = getQueryParam(req, 'q').trim();
     const scope = getQueryParam(req, 'scope', 'all');
     const customDomain = getQueryParam(req, 'customDomain', '');
-    const includeArxiv = getQueryParam(req, 'includeArxiv') === 'true'; // OFF by default!
+    const includeArxiv = getQueryParam(req, 'includeArxiv') === 'true'; // OFF by default for general topics!
     const page = Math.max(1, parseInt(getQueryParam(req, 'page', '1'), 10) || 1);
     const limit = Math.min(Math.max(1, parseInt(getQueryParam(req, 'limit', '30'), 10) || 30), 50);
 
@@ -540,18 +926,61 @@ export async function handleSearch(req: ApiRequest, res: ApiResponse) {
       return res.status(400).json({ error: 'Search topic query is required' });
     }
 
-    const [webResults, iaResults] = await Promise.all([
-      // 1. Live web search for verified direct English PDF links
-      searchWebPDFs(q, scope, customDomain, page, 18),
-      // 2. Internet Archive English digital books (Excluding CIA memos UNLESS explicitly searched)
-      searchInternetArchive(q, page, 20),
-    ]);
+    let combined: ScrapedPDFItem[] = [];
+    let repoTotal = 0;
 
-    let combined = [...webResults, ...iaResults.items];
+    if (scope === 'academic') {
+      // Dedicated academic & research paper repository search (arXiv, Zenodo, ERIC, DOAJ, NASA NTRS, OSTI + academic web PDFs)
+      const [arxivRes, zenodoRes, ericRes, doajRes, ntrsRes, ostiRes, webRes] = await Promise.all([
+        searchArxiv(q, page, 8),
+        searchZenodo(q, page, 10),
+        searchERIC(q, page, 6),
+        searchDOAJ(q, page, 20),
+        searchNTRS(q, page, 5),
+        searchOSTI(q, page, 5),
+        searchWebPDFs(q, 'academic', customDomain, page, 8),
+      ]);
 
-    if (includeArxiv) {
-      const arxivResults = await searchArxiv(q, page, 8);
-      combined = [...combined, ...arxivResults];
+      // Interleave results across repositories so every source is fairly represented on the page
+      const buckets = [
+        zenodoRes.items,
+        arxivRes.items,
+        doajRes.items,
+        ericRes.items,
+        ntrsRes.items,
+        ostiRes.items,
+        webRes,
+      ];
+      const maxLen = Math.max(...buckets.map(b => b.length));
+      for (let i = 0; i < maxLen; i++) {
+        for (const bucket of buckets) {
+          if (bucket[i]) combined.push(bucket[i]);
+        }
+      }
+
+      repoTotal =
+        arxivRes.totalFound +
+        zenodoRes.totalFound +
+        ericRes.totalFound +
+        doajRes.totalFound +
+        ntrsRes.totalFound +
+        ostiRes.totalFound;
+    } else {
+      const [webResults, iaResults] = await Promise.all([
+        // 1. Live web search for verified direct English PDF links
+        searchWebPDFs(q, scope, customDomain, page, 18),
+        // 2. Internet Archive English digital books (Excluding CIA memos UNLESS explicitly searched)
+        searchInternetArchive(q, page, 20),
+      ]);
+
+      combined = [...webResults, ...iaResults.items];
+      repoTotal = iaResults.totalFound || 0;
+
+      if (includeArxiv) {
+        const arxivResults = await searchArxiv(q, page, 8);
+        combined = [...combined, ...arxivResults.items];
+        repoTotal += arxivResults.totalFound;
+      }
     }
 
     // STRICT CHECK: Ensure every result is an English downloadable PDF link
@@ -561,7 +990,7 @@ export async function handleSearch(req: ApiRequest, res: ApiResponse) {
       return true;
     });
 
-    // Sort by relevance to query terms in title
+    // Sort by relevance to query terms in title (stable sort preserves interleaved repo diversity on ties)
     const lowerWords = q.toLowerCase().split(/\s+/).filter(w => w.length > 2);
     validEnglishPdfs.sort((a, b) => {
       const aTitle = a.title.toLowerCase();
@@ -583,7 +1012,7 @@ export async function handleSearch(req: ApiRequest, res: ApiResponse) {
     }
 
     const itemsForPage = deduplicated.slice(0, limit);
-    const estimatedTotal = Math.max(iaResults.totalFound || 0, deduplicated.length * page);
+    const estimatedTotal = Math.max(repoTotal, deduplicated.length * page);
     const totalPages = Math.max(1, Math.min(Math.ceil(estimatedTotal / limit), 20));
 
     return res.status(200).json({
